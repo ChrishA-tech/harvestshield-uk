@@ -69,3 +69,22 @@ Services:
 ## Interactive decision replay
 
 Explore [the dashboard](https://chrisha-tech.github.io/replay/?project=harvestshield-uk) or reproduce the [scenario benchmark and error analysis](replay/README.md). The bundled replay uses synthetic scenarios.
+
+## Data source and retrieval
+
+Read this section before quoting any metric in this README. Two different things are combined here:
+
+- Live at run time: `src/ingestion/live_agri_connectors.py` queries the Food Standards Agency Food Alerts API (`https://data.food.gov.uk/food-alerts/id?_limit=50`) and the Open-Meteo forecast API (`https://api.open-meteo.com/v1/forecast`) for six UK farming regions, with bounded retries and an 8-second client timeout. Retrieval time is the moment you run the pipeline; record the run date yourself if you share outputs, because no retrieval timestamp is stored with the rows.
+- Generated, not observed: the agri-trade rows built around those live values are simulated with a seeded generator (`seed=42`). Yield deviation, import tonnage, wholesale price, NDVI/NDWI, cloud cover and port delay are drawn from formulas plus noise, identifiers are fabricated, and about 3 percent of rows are deliberately corrupted to exercise quarantine. `src/run_pipeline.py` likewise generates a synthetic dataset, and the bundled decision replay uses synthetic scenarios. Metrics in `docs/ERROR_ANALYSIS_REPORT.md`, including the conformal coverage and the SentinelCropStressNet scores, are computed on this generated data and demonstrate the evaluation code; they are not measured performance on real Defra, HMRC or Sentinel-2 data.
+
+## Error handling
+
+- Live fetches retry up to three times with exponential backoff and validate the FSA payload shape. If the live fetch fails, the pipeline continues on fixed regional weather and alert baselines and labels the feed `LIVE_FSA_AGRI_DEGRADED`, so degraded output is visible in the data.
+- Ingestion validates rows against a Pandera schema (region, 8-digit HS code, non-negative tonnage, cloud cover at most 80 percent, spectral indices within [-1, 1]), pseudonymises importer and farm identifiers with HMAC-SHA256, persists clean rows to DuckDB and routes violating rows to a Parquet dead-letter quarantine.
+- At inference, cloud cover above 80 percent or missing spectral inputs switch the API to a weather-only fallback and say so in the response. The compliance copilot falls back to a deterministic HS-code risk-tier lookup when retrieved citations do not verify, and flags that fallback in its output.
+
+## Error analysis and limitations
+
+- `docs/ERROR_ANALYSIS_REPORT.md` slices conformal error by region type, wet-winter anomaly and import corridor. Coverage near 0.99 for a nominal 90 percent interval means the intervals are wider than needed on this generated data, not that they are well calibrated for real yields.
+- A perfect F1 and IoU of 1.0 for the satellite classifier across every cloud regime is a sign the synthetic classes are trivially separable. Expect materially worse results on real Sentinel-2 patches with mixed pixels, shadows and label noise, none of which are represented here.
+- Regulatory documents in `data/regulatory_docs/` are local summaries for retrieval testing; check current Defra BTOM and FSA guidance before acting on any compliance output. Coverage is not measured; CI runs ruff, the pipeline smoke check and the pytest suite in `tests/`.
